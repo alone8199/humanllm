@@ -1,0 +1,213 @@
+{
+  "repo_notes": [
+    {
+      "content": "这个仓库是 alone8199/humanllm，中文名“请调用我”。简单说，它是一个 OpenAI 兼容的聊天 API，但请求不会进入大模型，而是进入任务队列，由在线 Worker 在工作台手动回复，再以 SSE 或 JSON 返回。模型名如 human-default、human-fast、human-expert、human-cn、human-en 是路由和定价标签，不是模型权重；真正完成“推理”的是人。"
+    }
+  ],
+  "pages": [
+    {
+      "title": "概述",
+      "purpose": "这一页先讲清楚项目定位：客户端继续用 OpenAI SDK 的写法调用 /v1/chat/completions，后端创建任务并预授权，队列按自动分配或抢单池把任务派给 Worker，Worker 在工作台看消息和附件、手动回复，后端再用 OpenAI 格式把结果返回。模型可配置定价、并发、超时和 Worker 池，适合把“人工回复”包装成标准 API 的场景。",
+      "page_notes": [
+        {
+          "content": "README 里的主链路很清晰：OpenAI SDK → POST /v1/chat/completions → 任务队列 → Worker 工作台 → SSE/JSON 返回。文档里建议配一张时序图，把鉴权、预授权、分配、回复、结算几个节点标出来。"
+        }
+      ]
+    },
+    {
+      "title": "入门与配置",
+      "purpose": "本地跑通最小闭环并不复杂：后端用 SQLite + memory 队列 + local 存储，启动时自动迁移并写入种子数据；前端构建后由 FastAPI 直接托管。要验证完整链路，可以起 demo_worker 再用 run_e2e 发 OpenAI SDK 请求；要用容器就 docker compose up --build，一套带 Postgres、Redis 和 MinIO。",
+      "parent": "概述",
+      "page_notes": [
+        {
+          "content": "README 给了 demo API Key 和 Worker/Admin 账号，文档里可以直接引用，但建议提醒读者以仓库实际种子数据为准。Docker Compose 的端口和当前配置也要以 docker-compose.yml 为准，不要写死。"
+        }
+      ]
+    },
+    {
+      "title": "系统架构与请求生命周期",
+      "purpose": "这一页把一次请求从头到尾串起来：OpenAI SDK 调 /v1/chat/completions，FastAPI 鉴权并创建任务，创建时按模型定价预授权；队列按自动分配或抢单池把任务派给 Worker；Worker 通过 /ws/worker 接收任务并分片回复；后端用 SSE 或 JSON 回给客户端；最后按实际完成情况结算，超时或断线走退款和重派。",
+      "parent": "概述",
+      "page_notes": [
+        {
+          "content": "计费要特别说明：金额全部用整数分存储，预扣包含请求费、字符费和计时费；usage 里的 token 数是按字符数估算的兼容字段，不是真实 token。"
+        }
+      ]
+    },
+    {
+      "title": "核心后端架构",
+      "purpose": "后端是 FastAPI 分层结构，大致分 API 层、服务层、数据模型层、broker/dispatch、计费、安全和文件存储。这一页做索引，不展开细节，下面五页分别讲数据模型、任务流与消息代理、计费、安全和文件存储。",
+      "page_notes": [
+        {
+          "content": "建议给出 backend/app 的目录树和模块依赖图；如果实际目录命名与大纲假设不同，以仓库代码为准，并在页内注明对应路径。"
+        }
+      ]
+    },
+    {
+      "title": "数据模型与数据库迁移",
+      "purpose": "数据模型用 SQLAlchemy ORM，枚举和 Pydantic Schema 分离；迁移是启动时执行的幂等 SQL，种子数据会写入初始模型、管理员和 demo 账号。本地开发用 SQLite 足够，容器部署切到 Postgres；写文档时重点说明核心实体、状态枚举、异步 Session 注入和迁移幂等性。",
+      "parent": "核心后端架构",
+      "page_notes": [
+        {
+          "content": "核心实体建议覆盖 User、Worker、Model、APIKey、Task、交易/账本、File、SystemLog；任务状态和计费状态要画清楚。迁移脚本位置以仓库实际为准，不要凭空写路径。"
+        }
+      ]
+    },
+    {
+      "title": "任务流、消息代理与调度",
+      "purpose": "任务流是后端核心：任务创建后进入自动分配或抢单池；Worker 通过 WebSocket 领取任务并分片回复；完成触发结算，超时或断线触发退款/重派。Broker 本地开发用 memory，多实例部署用 Redis；流式和非流式请求都走这条链路，只是返回方式不同。",
+      "parent": "核心后端架构",
+      "page_notes": [
+        {
+          "content": "建议用状态机图讲清楚 pending、assigned/grabbed、in_progress、completed、timeout、cancelled 的流转；再说明自动分配和抢单池是按模型配置切换，不是全局开关。"
+        }
+      ]
+    },
+    {
+      "title": "计费与财务核算",
+      "purpose": "计费全部用整数分，避免浮点误差。创建任务时按模型定价预授权，预扣包含请求费、字符费和计时费；完成后按实际结算，多退少补，Worker 拿收入，平台拿抽成。usage 里的 token 是按字符数估算的兼容字段，只为对齐 OpenAI 响应结构，不要当成真实 token。",
+      "parent": "核心后端架构",
+      "page_notes": [
+        {
+          "content": "这一页要把预授权、结算、退款、Worker 收入、平台抽成几条账目分开讲，最好配一张资金流图。金额单位统一写“整数分”。"
+        }
+      ]
+    },
+    {
+      "title": "安全、认证与 RBAC",
+      "purpose": "认证和授权分两层：Worker 登录拿 JWT，OpenAI 调用用 Bearer API Key；管理后台按 super_admin/staff 做 RBAC。密码用 bcrypt 哈希，登录有锁定防护，接口有速率限制和安全中间件。文档里要说明哪些端点走 JWT、哪些走 API Key、哪些需要管理权限。",
+      "parent": "核心后端架构",
+      "page_notes": [
+        {
+          "content": "建议把 /auth/*、/api/worker/*、/api/admin/*、/v1/* 的鉴权方式列成一张表，读者查起来最快。"
+        }
+      ]
+    },
+    {
+      "title": "文件存储与多模态支持",
+      "purpose": "文件存储做了抽象，支持本地文件系统和 MinIO/S3。多模态附件包括图片 URL/Base64、多图，以及 PDF、TXT、JSON、CSV、DOCX、XLSX；本地开发用 local，Docker Compose 里用 MinIO。这一页要讲清楚上传接口、存储后端切换和 Worker 端预览方式。",
+      "parent": "核心后端架构",
+      "page_notes": [
+        {
+          "content": "多模态支持是项目卖点之一，建议给出支持格式清单和上传/读取流程；MinIO 端口和 bucket 配置以 docker-compose.yml 为准。"
+        }
+      ]
+    },
+    {
+      "title": "API 层",
+      "purpose": "API 分 REST 和 WebSocket 两块：OpenAI 兼容端点、Worker 与认证端点、管理/健康端点。这一页做总览，下面三页分别展开。读者如果只想接客户端，看 OpenAI 兼容端点；想接 Worker，看 Worker 与认证端点；想管系统，看管理端点。",
+      "page_notes": [
+        {
+          "content": "建议在总览页放一张端点分组表：路径前缀、鉴权方式、用途、对应子页面。"
+        }
+      ]
+    },
+    {
+      "title": "OpenAI 兼容端点",
+      "purpose": "/v1/models 和 /v1/chat/completions 是主入口，Bearer Key 鉴权，stream 走 SSE，错误格式按 OpenAI 返回。客户端基本不用改代码，换 base_url 和 api_key 就能接；这一页还要说明非工作时间处理、文件上传和 OpenAI 格式错误响应。",
+      "parent": "API 层",
+      "page_notes": [
+        {
+          "content": "建议给出 curl 和 OpenAI SDK 两种调用示例，并明确 stream=true 和 stream=false 的返回差异。"
+        }
+      ]
+    },
+    {
+      "title": "Worker 与认证端点",
+      "purpose": "Worker 先通过 /auth/* 登录拿 JWT，再用 /api/worker/* 接任务、看消息、回消息、点完成；/ws/worker 是实时通道，负责任务分配、分片流式回复和完成通知。这一页要把 REST 和 WebSocket 的分工讲清楚，避免读者混用。",
+      "parent": "API 层",
+      "page_notes": [
+        {
+          "content": "WebSocket 协议建议列出消息类型：任务推送、分片回复、完成、心跳/状态；并说明断线重连和超时后的行为。"
+        }
+      ]
+    },
+    {
+      "title": "管理与健康检查端点",
+      "purpose": "/api/admin/* 管用户、RBAC 权限、模型、API Key、任务、用量分析、系统日志；/health 做健康检查。管理后台前端就是调这些接口，权限按 staff/super_admin 控制。这一页适合给运维和后台开发者看。",
+      "parent": "API 层",
+      "page_notes": [
+        {
+          "content": "建议按资源分组列端点：用户、Worker、模型、API Key、任务、用量、日志、健康检查；并标注所需权限。"
+        }
+      ]
+    },
+    {
+      "title": "前端应用",
+      "purpose": "前端是 React + TypeScript + Vite 的单页应用，把管理后台和 Worker 工作台放在一起；构建产物由 FastAPI 托管，不需要单独部署前端服务。这一页做总览，下面两页分别讲 UI 模块和通信层。",
+      "page_notes": [
+        {
+          "content": "建议说明开发模式和构建托管模式的区别：开发时 Vite 起服务，生产时 npm run build 后由后端托管。"
+        }
+      ]
+    },
+    {
+      "title": "管理仪表盘与 Worker 工作台 UI",
+      "purpose": "AdminDashboard.tsx 包含概览图表、工作台、用户/RBAC、模型、API Key、任务、用量、日志等模块，支持明暗主题；AdminLogin.tsx 负责登录。Worker 工作台的重点是消息和附件预览、分片回复、在线状态和 WebSocket 连接状态。",
+      "parent": "前端应用",
+      "page_notes": [
+        {
+          "content": "这一页可以按“管理后台模块”和“Worker 工作台流程”两块写；Worker 工作台建议配一张操作流程图：登录 → 在线 → 接任务 → 看附件 → 分片回复 → 完成。"
+        }
+      ]
+    },
+    {
+      "title": "API 客户端与 WebSocket 传输",
+      "purpose": "HTTP 层用类型化 Axios 客户端，token 由 tokenStore 持久化；WorkerSocket 封装 /ws/worker，处理任务推送、分片回复和完成通知。权限组定义也在这一层。这一页要讲清楚前端怎么存凭据、怎么刷新状态、怎么和 WebSocket 保持同步。",
+      "parent": "前端应用",
+      "page_notes": [
+        {
+          "content": "建议列出 tokenStore 的存储位置和过期处理，以及 WorkerSocket 的重连、心跳、消息分发逻辑。"
+        }
+      ]
+    },
+    {
+      "title": "设计系统与 UI 组件",
+      "purpose": "设计系统基于 CSS 自定义属性，风格偏 Apple，支持浅色、深色和自动主题，以及响应式布局；包含自定义 Checkbox、ThemeToggle、SVG 图标库和静态品牌资源。这一页适合前端维护者快速了解样式约定和组件复用方式。",
+      "parent": "前端应用",
+      "page_notes": [
+        {
+          "content": "建议列出主题变量、断点、常用组件和品牌资源目录；不要写成纯视觉说明，要落到代码约定。"
+        }
+      ]
+    },
+    {
+      "title": "测试、脚本与部署",
+      "purpose": "测试和运维脚本主要在 backend/scripts 下，部署有本地 SQLite 和 Docker Compose 两条路径。这一页做总览，下面两页分别讲测试验证和容器化部署。",
+      "page_notes": [
+        {
+          "content": "建议明确两条路径的适用场景：本地开发追求零依赖，容器部署追求接近生产环境。"
+        }
+      ]
+    },
+    {
+      "title": "测试套件与验证脚本",
+      "purpose": "pytest 异步测试覆盖 API 契约、文件上传、端到端任务流和超时；demo_worker.py 用来起演示 Worker，run_e2e.py 用 OpenAI SDK 跑完整链路验证。这一页要告诉读者怎么跑、跑之前需要起什么、失败时先看哪里。",
+      "parent": "测试、脚本与部署",
+      "page_notes": [
+        {
+          "content": "建议给出最小验证步骤：起后端 → 起 demo_worker → 跑 run_e2e；并说明 pytest 是否需要独立数据库或环境变量。"
+        }
+      ]
+    },
+    {
+      "title": "容器化与生产部署",
+      "purpose": "Docker Compose 一套起 Frontend(5173)、Backend(8000)、MinIO(9001)，并带 Postgres 和 Redis；生产环境可以加 Nginx 反向代理。本地零依赖跑法适合先跑通再容器化。这一页要讲清楚服务依赖、环境变量、持久化卷和反向代理配置。",
+      "parent": "测试、脚本与部署",
+      "page_notes": [
+        {
+          "content": "端口、服务名和卷配置以 docker-compose.yml 为准；Nginx 配置如果仓库里有就引用实际文件，没有就说明是可选生产实践。"
+        }
+      ]
+    },
+    {
+      "title": "术语表",
+      "purpose": "术语表解释项目里的专有词：Worker Workbench、Grab Queue、Broker、Pre-authorization、Integer Cents、Token Estimation、Off-hours、Initial Admin、Permission Groups、Safe Content Rendering，并附代码指针。写的时候用一句话定义加一个代码位置，方便读者快速跳转。",
+      "page_notes": [
+        {
+          "content": "代码指针建议覆盖计费、broker、调度、鉴权、前端渲染等模块；路径以仓库实际为准，例如 backend 下的计费、broker、dispatch 相关目录，以及根目录 API.md。"
+        }
+      ]
+    }
+  ]
+}
